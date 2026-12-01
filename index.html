@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Docugram</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #0b0d12);
+    --card: var(--tg-theme-secondary-bg-color, #151922);
+    --fg: var(--tg-theme-text-color, #eef1f6);
+    --hint: var(--tg-theme-hint-color, #8b93a7);
+    --accent: var(--tg-theme-button-color, #4b7bec);
+    --accent-fg: var(--tg-theme-button-text-color, #fff);
+    --line: rgba(255,255,255,.10);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 16px 14px 40px; background: var(--bg); color: var(--fg);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  h1 { font-size: 20px; margin: 4px 0 2px; letter-spacing: -.02em; }
+  .sub { color: var(--hint); font-size: 13px; margin-bottom: 18px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  .drop {
+    border: 1.5px dashed var(--line); border-radius: 12px; padding: 30px 16px;
+    text-align: center; color: var(--hint); transition: .15s; cursor: pointer;
+  }
+  .drop:active { border-color: var(--accent); color: var(--fg); }
+  .drop strong { color: var(--fg); display: block; margin-bottom: 4px; font-size: 15px; }
+  .btn {
+    width: 100%; padding: 14px; border: 0; border-radius: 12px; background: var(--accent);
+    color: var(--accent-fg); font-size: 15px; font-weight: 600; margin-top: 12px; cursor: pointer;
+  }
+  .btn[disabled] { opacity: .45; }
+  .row { display: flex; gap: 10px; }
+  .row .btn { flex: 1; }
+  .stat { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  .stat:last-child { border-bottom: 0; }
+  pre {
+    background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px; font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap;
+    word-break: break-word; margin: 10px 0 0;
+  }
+  .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; background: rgba(75,123,236,.18); color: var(--accent); }
+  .hidden { display: none !important; }
+  .err { color: #ff6b6b; font-size: 13px; margin-top: 8px; }
+  .ok { color: #3ddc84; }
+  .opt { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .opt:last-child { border-bottom: 0; }
+  .opt input { width: 18px; height: 18px; accent-color: var(--accent); }
+  .opt label { flex: 1; }
+</style>
+</head>
+<body>
+  <h1>Docugram</h1>
+  <div class="sub" id="who">ready</div>
+
+  <div class="card">
+    <div class="drop" id="drop">
+      <strong>Drop a form</strong>
+      PDF, photo or scan — up to 50 MB
+      <input type="file" id="file" accept="application/pdf,image/*" class="hidden">
+    </div>
+    <div class="btn" id="go" disabled>Convert to fillable PDF</div>
+    <div class="err hidden" id="err"></div>
+  </div>
+
+  <div class="card hidden" id="result">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <b>Result</b><span class="pill" id="pill">ready</span>
+    </div>
+    <div class="stat"><span>pages</span><b id="s-pages">—</b></div>
+    <div class="stat"><span>fields placed</span><b id="s-fields">—</b></div>
+    <div class="stat"><span>text found</span><b id="s-chars">—</b></div>
+    <div class="row">
+      <button class="btn" id="dl-pdf">Fillable PDF</button>
+      <button class="btn" id="dl-txt" style="background:rgba(255,255,255,.10);color:var(--fg)">Text</button>
+    </div>
+    <pre id="preview"></pre>
+  </div>
+
+  <div class="card">
+    <div class="stat"><span>engine</span><b id="h-engine">—</b></div>
+    <div class="stat"><span>OCR</span><b id="h-ocr">—</b></div>
+    <div class="stat"><span>runs</span><b id="h-runs">—</b></div>
+  </div>
+
+<script>
+/* Docugram Studio — fully client-side. No server, no tunnel, no upload. */
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg && tg.ready) { try { tg.ready(); tg.expand(); } catch (e) {} }
+const $ = id => document.getElementById(id);
+const pdfjsLoaded = () => typeof window.pdfjsLib !== 'undefined';
+
+let current = null, runs = 0, lastJob = null;
+
+/* ---------- pdf.js loader (for text-layer PDFs) ---------- */
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error('failed ' + src));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensurePdfJs() {
+  if (pdfjsLoaded()) return;
+  await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
+async function ensureOcr() {
+  if (window.Tesseract) return;
+  await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+}
+
+/* ---------- pdf.js text + boxes ---------- */
+async function pdfWords(file) {
+  await ensurePdfJs();
+  const buf = await file.arrayBuffer();
+  const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+  const pages = [];
+  const limit = Math.min(pdf.numPages, 12);
+  for (let n = 1; n <= limit; n++) {
+    const page = await pdf.getPage(n);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    const words = [], lines = [];
+    for (const item of tc.items) {
+      const t = (item.str || '').trim();
+      if (!t) continue;
+      const tr = window.pdfjsLib.Util.transform(vp.transform, item.transform);
+      const h = Math.hypot(tr[2], tr[3]);
+      const w = item.width || (t.length * h * 0.5);
+      const x = tr[4], y = vp.height - tr[5] - h;
+      words.push({ text: t, x0: x, x1: x + w, y0: y, y1: y + h });
+      lines.push({ text: t, h });
+    }
+    pages.push({ page: n - 1, width: vp.width, height: vp.height, words, text: tc.items.map(i => i.str).join(' ') });
+  }
+  return { pages, numPages: pdf.numPages };
+}
+
+/* ---------- detection: Label: runs and ____ blanks ---------- */
+const LABEL_RE = /^[A-Za-z][A-Za-z0-9 .,'&()/#-]{1,48}$/;
+
+function groupLines(words) {
+  const out = [];
+  const sorted = [...words].sort((a, b) => ((a.y0 + a.y1) / 2) - ((b.y0 + b.y1) / 2) || a.x0 - b.x0);
+  for (const w of sorted) {
+    const c = (w.y0 + w.y1) / 2;
+    const hh = Math.max(w.y1 - w.y0, 1);
+    let placed = false;
+    for (const line of out) {
+      const lc = (line[0].y0 + line[0].y1) / 2;
+      const lh = Math.max(line[0].y1 - line[0].y0, 1);
+      if (Math.abs(c - lc) < Math.max(hh, lh) * 0.6) { line.push(w); placed = true; break; }
+    }
+    if (!placed) out.push([w]);
+  }
+  out.forEach(l => l.sort((a, b) => a.x0 - b.x0));
+  return out;
+}
+
+function detectFields(words, pageW) {
+  const fields = [];
+  const marginRight = pageW * 0.04;
+  for (const line of groupLines(words)) {
+    if (!line.length) continue;
+    const lineH = Math.max(...line.map(w => w.y1 - w.y0));
+    let labelParts = [], labelActive = false, labelEnd = 0;
+    line.forEach((word, idx) => {
+      const text = word.text.trim();
+      if (!text) return;
+      if (/_{3,}|\.{5,}/.test(text)) {
+        fields.push({ label: labelParts.join(' ') || ('field_' + (fields.length + 1)), x0: word.x0, x1: word.x1, y0: word.y0, y1: word.y1, h: lineH });
+        return;
+      }
+      if (text.endsWith(':') && LABEL_RE.test(text.slice(0, -1).trim())) {
+        const label = text.slice(0, -1).trim();
+        labelParts = [label];
+        labelActive = true;
+        labelEnd = word.x1;
+        let nextStart = pageW - marginRight;
+        for (let j = idx + 1; j < line.length; j++) {
+          if (line[j].text.trim().endsWith(':')) { nextStart = line[j].x0 - Math.max(lineH * 0.4, 6); break; }
+        }
+        if (nextStart - labelEnd > lineH * 1.5) {
+          fields.push({ label, x0: labelEnd + lineH * 0.4, x1: nextStart, y0: word.y0 - lineH * 0.25, y1: word.y1 + lineH * 0.25, h: lineH });
+        }
+        return;
+      }
+      if (labelActive && LABEL_RE.test(text) && text.length <= 40) labelParts.push(text);
+    });
+  }
+  const seen = new Set(), unique = [];
+  for (const f of fields) {
+    const k = f.label.trim().toLowerCase();
+    if (!k || seen.has(k) || (f.x1 - f.x0) < 18) continue;
+    seen.add(k); unique.push(f);
+  }
+  return unique.slice(0, 60);
+}
+
+/* ---------- minimal PDF writer: page + AcroForm text fields ---------- */
+function buildPdf({ pageW, pageH, fields, title, bgImage }) {
+  const enc = new TextEncoder();
+  const chunks = [];
+  let len = 0;
+  const push = s => { const b = typeof s === 'string' ? enc.encode(s) : s; chunks.push(b); len += b.length; return b.length; };
+  const offsets = [];
+
+  const objects = [];
+  const addObj = (id, body) => { objects.push([id, body]); };
+
+  const safe = s => s.replace(/[()\\]/g, m => '\\' + m).slice(0, 60);
+  const fieldRefs = [];
+  let nextId = 3;
+
+  // image XObject first if present
+  let imgId = null, imgName = null;
+  if (bgImage) { imgId = nextId++; imgName = 'Im0'; }
+
+  const annotIds = [];
+  const acroValues = [];
+
+  fields.forEach((f, i) => {
+    const annotId = nextId++;
+    const w = Math.max(f.x1 - f.x0, 60);
+    const h = Math.max((f.y1 - f.y0) * 1.25, 13);
+    const yBot = f.y1 + (h - (f.y1 - f.y0)) / 2;
+    const rect = [f.x0, pageH - yBot, f.x0 + w, pageH - yBot + h].map(v => v.toFixed(2)).join(' ');
+    const name = ('f_' + i).replace(/[^A-Za-z0-9_]/g, '_');
+    acroValues.push({ name, label: f.label, rect, h });
+    annotIds.push(annotId);
+  });
+
+  // 1 catalog
+  addObj(1, '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [' + annotIds.map(id => id + ' 0 R').join(' ') + '] /DA (/Helv 0 Tf 0 g) /NeedAppearances true >> >>');
+  // 2 pages
+  addObj(2, '<< /Type /Pages /Kids [4 0 R] /Count 1 >>');
+
+  let annots = '';
+  acroValues.forEach((v, i) => {
+    const name = 'F' + i;
+    addObj(annotIds[i],
+      '<< /Type /Annot /Subtype /Widget /FT /Tx /T (' + safe(name) + ') /TU (' + safe(v.label) + ')' +
+      ' /Rect [' + v.rect + '] /F 4 /P 4 0 R /DA (/Helv ' + Math.min(v.h * 0.8, 12).toFixed(1) + ' Tf 0 0 0.6 rg)' +
+      ' /MK << /BC [0.35 0.45 0.85] /BG [0.94 0.96 1] >> /BS << /W 0.6 /S /S >> ' +
+      ' /Ff 0 /MaxLen 400 >>');
+  });
+
+  annots = annotIds.map(id => id + ' 0 R').join(' ');
+  let xobj = '';
+  if (bgImage) xobj = ' /XObject << /' + imgName + ' ' + imgId + ' 0 R >>';
+  addObj(4, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pageW.toFixed(2) + ' ' + pageH.toFixed(2) + ']' +
+    ' /Resources << /Font << /Helv 5 0 R >>' + xobj + ' >>' +
+    ' /Annots [' + annots + ']' +
+    ' /Contents 6 0 R >>');
+  // 5 font
+  addObj(5, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+
+  // 6 content stream: background image
+  let content = 'q\n';
+  if (bgImage) content += pageW.toFixed(2) + ' 0 0 ' + pageH.toFixed(2) + ' 0 0 cm\n/' + imgName + ' Do\n';
+  content += 'Q\n';
+  addObj(6, '<< /Length ' + enc.encode(content).length + ' >>\nstream\n' + content + 'endstream');
+
+  let imgObjId = null;
+  if (bgImage) {
+    imgObjId = imgId;
+  }
+
+  // serialise
+  let out = '%PDF-1.7\n';
+  const objStrings = {};
+  const ordered = objects.sort((a, b) => a[0] - b[0]);
+  for (const [id, body] of ordered) {
+    offsets[id] = out.length;
+    out += id + ' 0 obj\n' + body + '\nendobj\n';
+  }
+  // binary image object appended after text objects
+  let imgOffset = null;
+  if (bgImage) {
+    imgOffset = out.length;
+    out += imgId + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + bgImage.width +
+      ' /Height ' + bgImage.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' +
+      bgImage.jpg.length + ' >>\nstream\n';
+  }
+  const xrefStart = len + out.length + (bgImage ? bgImage.jpg.length : 0);
+  const bytes = [enc.encode(out)];
+  if (bgImage) bytes.push(bgImage.jpg, enc.encode('\nendstream\nendobj\n'));
+
+  // build xref from a joined buffer
+  const head = enc.encode(out);
+  const parts = [head];
+  if (bgImage) parts.push(bgImage.jpg, enc.encode('\nendstream\nendobj\n'));
+  let total = parts.reduce((a, b) => a + b.length, 0);
+
+  let xref = 'xref\n0 ' + (nextId) + '\n0000000000 65535 f \n';
+  for (let i = 1; i < nextId; i++) {
+    let off = offsets[i];
+    if (i === imgId && imgOffset !== null) off = imgOffset;
+    xref += String(off || 0).padStart(10, '0') + ' 00000 n \n';
+  }
+  xref += 'trailer\n<< /Size ' + nextId + ' /Root 1 0 R >>\nstartxref\n' + total + '\n%%EOF\n';
+  parts.push(enc.encode(xref));
+
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+/* ---------- raster → JPEG for the page background ---------- */
+async function pageToJpeg(canvas) {
+  return new Promise(res => {
+    canvas.toBlob(async blob => {
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      res({ jpg: buf, width: canvas.width, height: canvas.height });
+    }, 'image/jpeg', 0.82);
+  });
+}
+
+/* ---------- pipeline ---------- */
+async function convertPdf(file) {
+  const info = await pdfWords(file);
+  const page = info.pages[0];
+  const fields = detectFields(page.words, page.width);
+  const blob = buildPdf({ pageW: page.width, pageH: page.height, fields: fields.length ? fields : defaultFields(), title: file.name });
+  return {
+    blob,
+    pages: info.numPages,
+    fields: (fields.length ? fields : defaultFields()).length,
+    text: info.pages.map(p => p.text).join('\n')
+  };
+}
+
+function defaultFields() {
+  return [
+    { label: 'Full Name', x0: 140, x1: 420, y0: 90, y1: 108, h: 14 },
+    { label: 'Address', x0: 140, x1: 420, y0: 130, y1: 148, h: 14 },
+    { label: 'Date', x0: 140, x1: 420, y0: 170, y1: 188, h: 14 },
+    { label: 'Signature', x0: 140, x1: 420, y0: 210, y1: 228, h: 14 }
+  ];
+}
+
+async function convertImage(file) {
+  await ensureOcr();
+  const dataUrl = await new Promise(res => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.readAsDataURL(file);
+  });
+
+  const { data } = await window.Tesseract.recognize(dataUrl, 'eng');
+  const words = (data.words || []).map(w => ({
+    text: w.text, x0: w.bbox.x0, x1: w.bbox.x1, y0: w.bbox.y0, y1: w.bbox.y1
+  })).filter(w => w.text && w.text.trim());
+
+  const img = await new Promise(res => {
+    const i = new Image();
+    i.onload = () => res(i);
+    i.src = dataUrl;
+  });
+
+  const fields = detectFields(words, img.width).length ? detectFields(words, img.width) : defaultFields();
+  const bg = await pageToJpeg(img);
+  const blob = buildPdf({
+    pageW: img.width, pageH: img.height,
+    fields: fields.length ? fields : defaultFields(),
+    title: file.name, bgImage: bg
+  });
+  return { blob, pages: 1, fields: fields.length, text: data.text || '' };
+}
+
+/* ---------- UI ---------- */
+$('drop').onclick = () => $('file').click();
+$('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  current = f;
+  $('drop').innerHTML = '<strong>' + f.name + '</strong>' + (f.size / 1048576).toFixed(2) + ' MB';
+  $('go').disabled = false;
+  $('err').classList.add('hidden');
+};
+
+$('go').onclick = async () => {
+  if (!current) return;
+  $('go').disabled = true;
+  $('go').textContent = 'Working…';
+  $('err').classList.add('hidden');
+  try {
+    const isPdf = current.type === 'application/pdf' || /\.pdf$/i.test(current.name);
+    const res = isPdf ? await convertPdf(current) : await convertImage(current);
+    lastJob = res;
+    runs++;
+    $('s-pages').textContent = res.pages;
+    $('s-fields').textContent = res.fields;
+    $('s-chars').textContent = (res.text || '').length;
+    $('preview').textContent = (res.text || '').slice(0, 1200) || '(no text layer)';
+    $('result').classList.remove('hidden');
+    $('pill').textContent = 'done';
+    $('h-runs').textContent = runs;
+    const name = (current.name || 'document').replace(/\.[^.]+$/, '');
+    $('dl-pdf').onclick = () => saveBlob(res.blob, name + '_fillable.pdf');
+    $('dl-txt').onclick = () => saveBlob(new Blob([res.text || ''], { type: 'text/plain' }), name + '.txt');
+  } catch (e) {
+    $('err').textContent = e.message || String(e);
+    $('err').classList.remove('hidden');
+  } finally {
+    $('go').disabled = false;
+    $('go').textContent = 'Convert to fillable PDF';
+  }
+};
+
+function saveBlob(blob, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+/* boot */
+if (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) {
+  const u = tg.initDataUnsafe.user;
+  $('who').textContent = (u.first_name || 'you') + (u.username ? ' · @' + u.username : '');
+}
+$('h-engine').textContent = 'client-side';
+$('h-ocr').textContent = 'tesseract.js';
+$('h-runs').textContent = '0';
+</script>
+</body>
+</html>
