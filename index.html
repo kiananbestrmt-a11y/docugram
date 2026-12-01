@@ -205,111 +205,67 @@ function detectFields(words, pageW) {
   return unique.slice(0, 60);
 }
 
-/* ---------- minimal PDF writer: page + AcroForm text fields ---------- */
-function buildPdf({ pageW, pageH, fields, title, bgImage }) {
-  const enc = new TextEncoder();
-  const chunks = [];
-  let len = 0;
-  const push = s => { const b = typeof s === 'string' ? enc.encode(s) : s; chunks.push(b); len += b.length; return b.length; };
-  const offsets = [];
+/* ---------- pdf-lib loader ---------- */
+async function ensurePdfLib() {
+  if (window.PDFLib) return window.PDFLib;
+  await loadScript('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js');
+  if (!window.PDFLib) throw new Error('pdf-lib failed to load');
+  return window.PDFLib;
+}
 
-  const objects = [];
-  const addObj = (id, body) => { objects.push([id, body]); };
+/* ---------- build a real fillable PDF with pdf-lib ---------- */
+async function buildFillable({ sourceBytes, fields, bgImage, pageW, pageH, title }) {
+  const { PDFDocument, rgb, StandardFonts } = await ensurePdfLib();
+  const out = await PDFDocument.create();
+  out.setTitle(title || 'Docugram');
 
-  const safe = s => s.replace(/[()\\]/g, m => '\\' + m).slice(0, 60);
-  const fieldRefs = [];
-  let nextId = 3;
-
-  // image XObject first if present
-  let imgId = null, imgName = null;
-  if (bgImage) { imgId = nextId++; imgName = 'Im0'; }
-
-  const annotIds = [];
-  const acroValues = [];
-
-  fields.forEach((f, i) => {
-    const annotId = nextId++;
-    const w = Math.max(f.x1 - f.x0, 60);
-    const h = Math.max((f.y1 - f.y0) * 1.25, 13);
-    const yBot = f.y1 + (h - (f.y1 - f.y0)) / 2;
-    const rect = [f.x0, pageH - yBot, f.x0 + w, pageH - yBot + h].map(v => v.toFixed(2)).join(' ');
-    const name = ('f_' + i).replace(/[^A-Za-z0-9_]/g, '_');
-    acroValues.push({ name, label: f.label, rect, h });
-    annotIds.push(annotId);
-  });
-
-  // 1 catalog
-  addObj(1, '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [' + annotIds.map(id => id + ' 0 R').join(' ') + '] /DA (/Helv 0 Tf 0 g) /NeedAppearances true >> >>');
-  // 2 pages
-  addObj(2, '<< /Type /Pages /Kids [4 0 R] /Count 1 >>');
-
-  let annots = '';
-  acroValues.forEach((v, i) => {
-    const name = 'F' + i;
-    addObj(annotIds[i],
-      '<< /Type /Annot /Subtype /Widget /FT /Tx /T (' + safe(name) + ') /TU (' + safe(v.label) + ')' +
-      ' /Rect [' + v.rect + '] /F 4 /P 4 0 R /DA (/Helv ' + Math.min(v.h * 0.8, 12).toFixed(1) + ' Tf 0 0 0.6 rg)' +
-      ' /MK << /BC [0.35 0.45 0.85] /BG [0.94 0.96 1] >> /BS << /W 0.6 /S /S >> ' +
-      ' /Ff 0 /MaxLen 400 >>');
-  });
-
-  annots = annotIds.map(id => id + ' 0 R').join(' ');
-  let xobj = '';
-  if (bgImage) xobj = ' /XObject << /' + imgName + ' ' + imgId + ' 0 R >>';
-  addObj(4, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pageW.toFixed(2) + ' ' + pageH.toFixed(2) + ']' +
-    ' /Resources << /Font << /Helv 5 0 R >>' + xobj + ' >>' +
-    ' /Annots [' + annots + ']' +
-    ' /Contents 6 0 R >>');
-  // 5 font
-  addObj(5, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-
-  // 6 content stream: background image
-  let content = 'q\n';
-  if (bgImage) content += pageW.toFixed(2) + ' 0 0 ' + pageH.toFixed(2) + ' 0 0 cm\n/' + imgName + ' Do\n';
-  content += 'Q\n';
-  addObj(6, '<< /Length ' + enc.encode(content).length + ' >>\nstream\n' + content + 'endstream');
-
-  let imgObjId = null;
-  if (bgImage) {
-    imgObjId = imgId;
+  if (sourceBytes) {
+    const src = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+    const pages = await out.copyPages(src, src.getPageIndices());
+    pages.forEach(p => out.addPage(p));
+  } else {
+    const page = out.addPage([pageW, pageH]);
+    if (bgImage) {
+      const img = await out.embedJpg(bgImage.jpg);
+      page.drawImage(img, { x: 0, y: 0, width: pageW, height: pageH });
+    }
   }
 
-  // serialise
-  let out = '%PDF-1.7\n';
-  const objStrings = {};
-  const ordered = objects.sort((a, b) => a[0] - b[0]);
-  for (const [id, body] of ordered) {
-    offsets[id] = out.length;
-    out += id + ' 0 obj\n' + body + '\nendobj\n';
-  }
-  // binary image object appended after text objects
-  let imgOffset = null;
-  if (bgImage) {
-    imgOffset = out.length;
-    out += imgId + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + bgImage.width +
-      ' /Height ' + bgImage.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' +
-      bgImage.jpg.length + ' >>\nstream\n';
-  }
-  const xrefStart = len + out.length + (bgImage ? bgImage.jpg.length : 0);
-  const bytes = [enc.encode(out)];
-  if (bgImage) bytes.push(bgImage.jpg, enc.encode('\nendstream\nendobj\n'));
+  const font = await out.embedFont(StandardFonts.Helvetica);
+  const form = out.getForm();
 
-  // build xref from a joined buffer
-  const head = enc.encode(out);
-  const parts = [head];
-  if (bgImage) parts.push(bgImage.jpg, enc.encode('\nendstream\nendobj\n'));
-  let total = parts.reduce((a, b) => a + b.length, 0);
+  // fields are positioned per page; only page 0 gets widgets from detection
+  const page = out.getPage(0);
+  const placed = [];
 
-  let xref = 'xref\n0 ' + (nextId) + '\n0000000000 65535 f \n';
-  for (let i = 1; i < nextId; i++) {
-    let off = offsets[i];
-    if (i === imgId && imgOffset !== null) off = imgOffset;
-    xref += String(off || 0).padStart(10, '0') + ' 00000 n \n';
+  for (const f of fields) {
+    const w = Math.max((f.x1 - f.x0), 60);
+    const bandH = Math.max((f.y1 - f.y0), 9);
+    const h = Math.max(bandH * 1.25, 13);
+    // convert top-left y (from detection) into pdf bottom-left space
+    const y = pageH - f.y1 - (h - bandH) / 2;
+
+    const name = 'f' + placed.length;
+    const tf = form.createTextField(name);
+    tf.setText('');
+    tf.setAlignment(0);
+    try { tf.setFontSize(Math.min(Math.max(bandH * 0.8, 7), 12)); } catch (e) {}
+    tf.addToPage(page, {
+      x: Math.max(f.x0, 0),
+      y: Math.max(Math.min(y, pageH - h), 0),
+      width: Math.min(w, pageW - Math.max(f.x0, 0) - 2),
+      height: h,
+      borderWidth: 0.7,
+      borderColor: rgb(0.35, 0.45, 0.85),
+      backgroundColor: rgb(0.94, 0.96, 1),
+      textColor: rgb(0.05, 0.05, 0.15),
+      font: font
+    });
+    placed.push(name);
   }
-  xref += 'trailer\n<< /Size ' + nextId + ' /Root 1 0 R >>\nstartxref\n' + total + '\n%%EOF\n';
-  parts.push(enc.encode(xref));
 
-  return new Blob(parts, { type: 'application/pdf' });
+  const bytes = await out.save();
+  return { blob: new Blob([bytes], { type: 'application/pdf' }), placed: placed.length };
 }
 
 /* ---------- raster → JPEG for the page background ---------- */
@@ -324,25 +280,34 @@ async function pageToJpeg(canvas) {
 
 /* ---------- pipeline ---------- */
 async function convertPdf(file) {
+  const bytes = await file.arrayBuffer();
   const info = await pdfWords(file);
   const page = info.pages[0];
-  const fields = detectFields(page.words, page.width);
-  const blob = buildPdf({ pageW: page.width, pageH: page.height, fields: fields.length ? fields : defaultFields(), title: file.name });
+  let fields = detectFields(page.words, page.width);
+  if (!fields.length) fields = defaultFields(page.width, page.height);
+  const built = await buildFillable({
+    sourceBytes: bytes,
+    fields,
+    pageW: page.width,
+    pageH: page.height,
+    title: file.name
+  });
   return {
-    blob,
+    blob: built.blob,
     pages: info.numPages,
-    fields: (fields.length ? fields : defaultFields()).length,
+    fields: built.placed,
     text: info.pages.map(p => p.text).join('\n')
   };
 }
 
-function defaultFields() {
-  return [
-    { label: 'Full Name', x0: 140, x1: 420, y0: 90, y1: 108, h: 14 },
-    { label: 'Address', x0: 140, x1: 420, y0: 130, y1: 148, h: 14 },
-    { label: 'Date', x0: 140, x1: 420, y0: 170, y1: 188, h: 14 },
-    { label: 'Signature', x0: 140, x1: 420, y0: 210, y1: 228, h: 14 }
-  ];
+function defaultFields(pageW, pageH) {
+  const w = pageW || 612, h = pageH || 792;
+  const x0 = w * 0.28, x1 = w * 0.92;
+  const rows = ['Full Name', 'Address', 'Date', 'Signature'];
+  return rows.map((label, i) => {
+    const y = h * 0.80 - i * 34;
+    return { label, x0, x1, y0: y, y1: y + 14, h: 14 };
+  });
 }
 
 async function convertImage(file) {
@@ -364,14 +329,19 @@ async function convertImage(file) {
     i.src = dataUrl;
   });
 
-  const fields = detectFields(words, img.width).length ? detectFields(words, img.width) : defaultFields();
+  let fields = detectFields(words, img.width);
+  if (!fields.length) fields = defaultFields(img.width, img.height);
+
   const bg = await pageToJpeg(img);
-  const blob = buildPdf({
-    pageW: img.width, pageH: img.height,
-    fields: fields.length ? fields : defaultFields(),
-    title: file.name, bgImage: bg
+  const built = await buildFillable({
+    sourceBytes: null,
+    fields,
+    bgImage: bg,
+    pageW: img.width,
+    pageH: img.height,
+    title: file.name
   });
-  return { blob, pages: 1, fields: fields.length, text: data.text || '' };
+  return { blob: built.blob, pages: 1, fields: built.placed, text: data.text || '' };
 }
 
 /* ---------- UI ---------- */
