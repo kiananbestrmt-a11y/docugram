@@ -135,8 +135,11 @@ async function pdfWords(file) {
       const tr = window.pdfjsLib.Util.transform(vp.transform, item.transform);
       const h = Math.hypot(tr[2], tr[3]);
       const w = item.width || (t.length * h * 0.5);
-      const x = tr[4], y = vp.height - tr[5] - h;
-      words.push({ text: t, x0: x, x1: x + w, y0: y, y1: y + h });
+      // tr[5] is already the baseline in viewport space (top-left origin, y down)
+      const x = tr[4];
+      const y1 = tr[5];           // baseline
+      const y0 = y1 - h;          // glyph top
+      words.push({ text: t, x0: x, x1: x + w, y0, y1 });
       lines.push({ text: t, h });
     }
     pages.push({ page: n - 1, width: vp.width, height: vp.height, words, text: tc.items.map(i => i.str).join(' ') });
