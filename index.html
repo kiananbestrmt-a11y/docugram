@@ -59,10 +59,10 @@
 
   <div class="card">
     <div class="drop" id="drop">
-      <strong>Drop a form</strong>
-      PDF, photo or scan — up to 50 MB
-      <input type="file" id="file" accept="application/pdf,image/*" class="hidden">
+      <strong id="drop-title">Drop a form</strong>
+      <span id="drop-sub">PDF, photo or scan — up to 50 MB</span>
     </div>
+    <input type="file" id="file" accept="application/pdf,image/*" class="hidden">
     <div class="btn" id="go" disabled>Convert to fillable PDF</div>
     <div class="err hidden" id="err"></div>
   </div>
@@ -380,7 +380,8 @@ $('file').onchange = e => {
   const f = e.target.files[0];
   if (!f) return;
   current = f;
-  $('drop').innerHTML = '<strong>' + f.name + '</strong>' + (f.size / 1048576).toFixed(2) + ' MB';
+  $('drop-title').textContent = f.name;
+  $('drop-sub').textContent = (f.size / 1048576).toFixed(2) + ' MB — tap to change';
   $('go').disabled = false;
   $('err').classList.add('hidden');
 };
@@ -411,6 +412,7 @@ $('go').onclick = async () => {
   } finally {
     $('go').disabled = false;
     $('go').textContent = 'Convert to fillable PDF';
+    $('file').value = '';
   }
 };
 
