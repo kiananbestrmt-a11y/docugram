@@ -60,7 +60,7 @@
   <div class="card">
     <div class="drop" id="drop">
       <strong id="drop-title">Drop a form</strong>
-      <span id="drop-sub">PDF, photo or scan â€” up to 50 MB</span>
+      <span id="drop-sub">PDF, photo or scan — up to 50 MB</span>
     </div>
     <input type="file" id="file" accept="application/pdf,image/*" class="hidden">
     <div class="btn" id="go" disabled>Convert to fillable PDF</div>
@@ -71,9 +71,9 @@
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
       <b>Result</b><span class="pill" id="pill">ready</span>
     </div>
-    <div class="stat"><span>pages</span><b id="s-pages">â€”</b></div>
-    <div class="stat"><span>fields placed</span><b id="s-fields">â€”</b></div>
-    <div class="stat"><span>text found</span><b id="s-chars">â€”</b></div>
+    <div class="stat"><span>pages</span><b id="s-pages">—</b></div>
+    <div class="stat"><span>fields placed</span><b id="s-fields">—</b></div>
+    <div class="stat"><span>text found</span><b id="s-chars">—</b></div>
     <div class="row">
       <button class="btn" id="dl-pdf">Fillable PDF</button>
       <button class="btn" id="dl-txt" style="background:rgba(255,255,255,.10);color:var(--fg)">Text</button>
@@ -82,13 +82,13 @@
   </div>
 
   <div class="card">
-    <div class="stat"><span>engine</span><b id="h-engine">â€”</b></div>
-    <div class="stat"><span>OCR</span><b id="h-ocr">â€”</b></div>
-    <div class="stat"><span>runs</span><b id="h-runs">â€”</b></div>
+    <div class="stat"><span>engine</span><b id="h-engine">—</b></div>
+    <div class="stat"><span>OCR</span><b id="h-ocr">—</b></div>
+    <div class="stat"><span>runs</span><b id="h-runs">—</b></div>
   </div>
 
 <script>
-/* Docugram Studio â€” fully client-side. No server, no tunnel, no upload. */
+/* Docugram Studio — fully client-side. No server, no tunnel, no upload. */
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg && tg.ready) { try { tg.ready(); tg.expand(); } catch (e) {} }
 const $ = id => document.getElementById(id);
@@ -288,7 +288,7 @@ async function buildFillable({ sourceBytes, fields, bgImage, pageW, pageH, title
   return { blob: new Blob([bytes], { type: 'application/pdf' }), placed: placed.length };
 }
 
-/* ---------- raster â†’ JPEG for the page background ---------- */
+/* ---------- raster → JPEG for the page background ---------- */
 async function pageToJpeg(canvas) {
   return new Promise(res => {
     canvas.toBlob(async blob => {
@@ -371,7 +371,7 @@ $('file').onchange = e => {
   if (!f) return;
   current = f;
   $('drop-title').textContent = f.name;
-  $('drop-sub').textContent = (f.size / 1048576).toFixed(2) + ' MB â€” tap to change';
+  $('drop-sub').textContent = (f.size / 1048576).toFixed(2) + ' MB — tap to change';
   $('go').disabled = false;
   $('err').classList.add('hidden');
 };
@@ -379,7 +379,7 @@ $('file').onchange = e => {
 $('go').onclick = async () => {
   if (!current) return;
   $('go').disabled = true;
-  $('go').textContent = 'Workingâ€¦';
+  $('go').textContent = 'Working…';
   $('err').classList.add('hidden');
   try {
     const isPdf = current.type === 'application/pdf' || /\.pdf$/i.test(current.name);
@@ -418,7 +418,7 @@ function saveBlob(blob, filename) {
 /* boot */
 if (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) {
   const u = tg.initDataUnsafe.user;
-  $('who').textContent = (u.first_name || 'you') + (u.username ? ' Â· @' + u.username : '');
+  $('who').textContent = (u.first_name || 'you') + (u.username ? ' · @' + u.username : '');
 }
 $('h-engine').textContent = 'client-side';
 $('h-ocr').textContent = 'tesseract.js';
